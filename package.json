@@ -1,0 +1,40 @@
+{
+  "name": "@local/dsh-session-purge-pack",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "DeepSeek Harness bundle: the dsh-session-purge skill plus two footer icon buttons (reload UI / restart app) with hover labels. The Host restart route is vendored from @moonsand/dsh-desktop-restart (MIT).",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "index.js",
+    "client.js",
+    "host",
+    "locale/*.json",
+    "icon.svg",
+    "skills",
+    "tools",
+    "README.md",
+    "LICENSE-desktop-restart"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/dsh-skill-filesystem": "*"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  }
+}

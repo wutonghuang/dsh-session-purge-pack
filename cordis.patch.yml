@@ -1,0 +1,14 @@
+# Mounted by this bundle. `name` is a relative module specifier, so the loader
+# anchors it beside this file (as a file URL) instead of resolving it from the
+# profile. index.js derives the pack directory from its own import.meta.url, then
+# mounts BOTH Host halves from that one row:
+#   - the first-party filesystem skill provider on ./skills
+#   - the vendored restart endpoint ./host/desktop-restart.js  (/desktop-restart/*)
+# The client half is client.js (package.json dsh.client): the two footer icon
+# buttons that call those routes.
+#
+# No machine-specific path belongs in this file: the pack can be moved, cloned
+# or re-linked without editing anything here.
+- insert:
+    - id: dsh-session-purge-pack-host
+      name: './index.js'

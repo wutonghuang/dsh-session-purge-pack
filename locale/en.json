@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session purge",
+    "description": "Adds the dsh-session-purge skill, which deletes one DSH session for real: its log directory, projection cache, and the workspace.json bookkeeping that lists it. DSH itself only archives sessions, so this is the way to reclaim the space. The script previews every path by default and deletes only with an explicit --yes; because ~/.dsh sits outside the session workspace, the delete step needs full filesystem access. Disabling the bundle removes the skill from the catalog and deletes no session."
+  }
+}
