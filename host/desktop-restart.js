@@ -4,7 +4,7 @@
  * Source: @moonsand/dsh-desktop-restart v0.1.8, index.js (the Host half), MIT licensed.
  * See LICENSE-desktop-restart in this pack. Vendored so that dsh-session-purge-pack is
  * self-contained: one bundle carries the skill, the Host restart route, and the
- * "More" menu entries that call it.
+ * two footer icon buttons in client.js that call it.
  *
  * Upstream: https://github.com/MoonSand/dsh-desktop-restart
  *

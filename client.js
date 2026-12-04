@@ -26,7 +26,7 @@ window.__ModuleLoader__.load({
 
     const zh = {
       refresh: '刷新界面',
-      refreshHint: '只重新加载界面与客户端插件；Host 继续运行，正在跑的回合不中断',
+      refreshHint: '只重载页面与客户端插件；Host 的会话清单不重读（清残留条目请用重启应用）',
       reloading: '刷新中…',
       restart: '重启应用',
       restartHint: '重启 DeepSeek Harness（应用与 Host）',
@@ -41,7 +41,7 @@ window.__ModuleLoader__.load({
     }
     const en = {
       refresh: 'Reload UI',
-      refreshHint: 'Reloads the interface and client plugins only; the Host keeps running',
+      refreshHint: 'Reloads the page and client plugins only; the Host keeps its session list (restart to drop stale rows)',
       reloading: 'Reloading…',
       restart: 'Restart app',
       restartHint: 'Restart DeepSeek Harness (app and Host)',

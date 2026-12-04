@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "DeepSeek Harness bundle: the dsh-session-purge skill plus two footer icon buttons (reload UI / restart app) with hover labels. The Host restart route is vendored from @moonsand/dsh-desktop-restart (MIT).",
+  "description": "DeepSeek Harness bundle: the dsh-session-purge skill plus two footer icon buttons (reload UI / restart app) with hover labels.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
