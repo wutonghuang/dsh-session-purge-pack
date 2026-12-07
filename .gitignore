@@ -1,0 +1,8 @@
+# Python bytecode / caches
+__pycache__/
+*.pyc
+*.pyo
+
+# OS / editor
+.DS_Store
+Thumbs.db

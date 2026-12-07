@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "DeepSeek Harness bundle: the dsh-session-purge skill plus two footer icon buttons (reload UI / restart app) with hover labels.",
+  "description": "DeepSeek Harness bundle: permanently delete a session (log + projection cache + workspace entry), a delete action for archived sessions, and sidebar reload/restart buttons.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -20,6 +20,7 @@
     "skills",
     "tools",
     "README.md",
+    "DEVELOPING.md",
     "LICENSE-desktop-restart"
   ],
   "peerDependencies": {
@@ -33,7 +34,9 @@
       "platform": "web",
       "immediately": true,
       "inject": [
-        "@deepseek-ai/dsh-client-ui-sidebar"
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-context-menu"
       ]
     }
   }

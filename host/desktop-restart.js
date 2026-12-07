@@ -8,6 +8,12 @@
  *
  * Upstream: https://github.com/MoonSand/dsh-desktop-restart
  *
+ * Local patch for this pack: one-click restart is implemented with the Windows Task
+ * Scheduler + PowerShell watchdog, so on macOS/Linux the route answers
+ * `unsupported-platform` instead of spawning a helper that cannot work. /status keeps
+ * replying on every platform (with `platform` and `supported`) so the client can grey
+ * out the button and point at a manual restart.
+ *
  * Restart endpoint for the DeepSeek Harness desktop application.
  *
  * The renderer exposes no restart channel: `app.relaunch()` lives in the Electron main
@@ -67,6 +73,9 @@ const ARM_POLLS = 25
 
 /** After this long an unfinished restart no longer blocks a new attempt. */
 const RETRY_WINDOW_MS = 45_000
+
+/** One-click restart relies on the Windows Task Scheduler; other platforms report unsupported. */
+const RESTART_SUPPORTED = process.platform === 'win32'
 
 /**
  * How recently a profile manifest must have changed to look like an install that
@@ -667,9 +676,12 @@ async function handleRequest(ctx, request, response) {
   }
   if (pathname === STATUS_PATH) {
     if (request.method !== 'GET') return reply(405, { ok: false, reason: 'method-not-allowed' })
+    const desktop = desktopExecutable() !== undefined
     return reply(200, {
       ok: true,
-      desktop: desktopExecutable() !== undefined,
+      desktop,
+      platform: process.platform,
+      supported: desktop && RESTART_SUPPORTED,
       restarting: restartInFlight(),
       activeAgents: activeAgentCount(ctx),
       logPath: HELPER_LOG_PATH,
@@ -678,6 +690,13 @@ async function handleRequest(ctx, request, response) {
   if (pathname === DIAGNOSE_PATH) {
     if (request.method !== 'POST') return reply(405, { ok: false, reason: 'method-not-allowed' })
     if (!sameOriginCaller(request)) return reply(403, { ok: false, reason: 'cross-origin' })
+    if (!RESTART_SUPPORTED) {
+      return reply(409, {
+        ok: false,
+        reason: 'unsupported-platform',
+        message: 'One-click restart is Windows-only; restart the application manually.',
+      })
+    }
     const executable = desktopExecutable()
     if (executable === undefined) return reply(409, { ok: false, reason: 'not-desktop' })
     try {
@@ -702,6 +721,13 @@ async function handleRequest(ctx, request, response) {
   if (request.method !== 'POST') return reply(405, { ok: false, reason: 'method-not-allowed' })
   if (!sameOriginCaller(request)) {
     return reply(403, { ok: false, reason: 'cross-origin' })
+  }
+  if (!RESTART_SUPPORTED) {
+    return reply(409, {
+      ok: false,
+      reason: 'unsupported-platform',
+      message: 'One-click restart is Windows-only; restart the application manually.',
+    })
   }
 
   const executable = desktopExecutable()

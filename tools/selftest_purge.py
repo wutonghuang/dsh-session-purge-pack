@@ -12,6 +12,9 @@
   * 旧式裸 uuid 会话（目录/缓存/登记都不带 session- 前缀）也能被定位并删干净
   * --prune-backups 保留策略（保持 N 份 / 全删）
   * --list --json 带登记与归档字段
+  * --audit 只读体检（空壳/未登记/空目录/空分组/悬挂登记）、--list --orphans
+  * --prune-empty（dry-run 与 --yes）与删会话后的自动收尾（只清空目录，不动分组）
+  * 只读日志文件（Windows 只读位 / POSIX 444）也能删干净
 
 用法：python -B tools/selftest_purge.py [--keep]
 退出码：0 全绿 / 1 有失败
@@ -279,6 +282,112 @@ def case_prune(home: Path, _ids: list[str]) -> None:
     equal("prune 0 后无备份", len(backup_files(home)), 0)
 
 
+def build_messy_fixture(home: Path) -> list[str]:
+    """1 个正常会话 + 1 个未登记会话 + 空项目目录 + 空分组 + 悬挂 workspaceIds。"""
+    shutil.rmtree(home, ignore_errors=True)
+    ids = sids()
+    proj = home / "sessions" / "--D-messy--"
+    proj.mkdir(parents=True)
+    for idx in (0, 1):
+        d = proj / ids[idx]
+        d.mkdir()
+        (d / LOG_NAME).write_bytes(b"M" * 1024)
+    (home / "sessions" / "--D-empty--").mkdir(parents=True)
+    cache = home / "storages" / "session_projcache" / "sessions"
+    cache.mkdir(parents=True)
+    for idx in (0, 1):
+        meta = {"version": 7, "record": {
+            "identity": {"cwd": "D:\\messy"},
+            "rows": {"title": {"ver": 1, "seq": 1, "val": "杂乱会话 %d" % idx}},
+        }}
+        (cache / (ids[idx] + ".json")).write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    (home / "storages" / "workspace.json").write_text(json.dumps({
+        "unit": {"name": "workspace", "version": 2},
+        "global": {
+            "defaultWorkspaceId": "wdef",
+            "workspaceIds": ["wdef", "w0", "w1", "w-dangling"],
+            "archivedSessionIds": [], "pinnedSessionIds": [],
+        },
+        "tables": {"workspaces": {
+            "wdef": {"path": "D:\\default", "title": "default-workspace", "sessionIds": []},
+            "w0": {"path": "D:\\m", "title": "工作区", "sessionIds": [ids[0]]},
+            "w1": {"path": "D:\\m", "title": "空分组", "sessionIds": []},
+        }},
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    return ids
+
+
+def case_audit_prune(home: Path, _ids: list[str]) -> None:
+    ids = build_messy_fixture(home)
+    code, out, _err = run(home, "--audit", "--json")
+    data = json_of(out) or {}
+    equal("--audit exit=0", code, 0)
+    equal("--audit 空壳会话", [s["sid"] for s in data.get("shells", [])], [ids[0], ids[1]])
+    equal("--audit 未登记会话", [s["sid"] for s in data.get("orphans", [])], [ids[1]])
+    ok("--audit 空项目目录",
+       any("--D-empty--" in p for p in data.get("empty_project_dirs", [])), str(data.get("empty_project_dirs")))
+    equal("--audit 空分组", [w["id"] for w in data.get("workspaces", {}).get("empty", [])], ["w1"])
+    equal("--audit 悬挂登记", data.get("workspaces", {}).get("dangling"), ["w-dangling"])
+
+    code, out, _err = run(home, "--list", "--orphans", "--json")
+    rows = json_of(out) or []
+    equal("--list --orphans exit=0", code, 0)
+    equal("--list --orphans 只留未登记", [r["sid"] for r in rows], [ids[1]])
+    code, out, _err = run(home, "--details", "--limit", "0")
+    ok("--details 单独使用等同 --list", code == 0 and "SESSION ID" in out, out[:200])
+
+    code, out, _err = run(home, "--prune-empty")
+    equal("prune-empty dry-run exit=0", code, 0)
+    ok("prune-empty dry-run 提示 --yes", "--yes" in out, out[:200])
+    ok("prune-empty dry-run 未删空目录", (home / "sessions" / "--D-empty--").is_dir())
+
+    code, out, _err = run(home, "--prune-empty", "--yes", "--json")
+    data = json_of(out) or {}
+    equal("prune-empty --yes exit=0", code, 0)
+    ok("prune-empty 删掉空项目目录", not (home / "sessions" / "--D-empty--").exists())
+    equal("prune-empty 删掉空分组", data.get("prune_empty", {}).get("removed_empty_workspaces"), ["w1"])
+    equal("prune-empty 修掉悬挂登记", data.get("prune_empty", {}).get("fixed_workspace_ids"), 2)
+    ws = ws_data(home)["tables"]["workspaces"]
+    ok("prune-empty 保留默认工作区", "wdef" in ws)
+    ok("prune-empty 保留有会话的工作区", ws.get("w0", {}).get("sessionIds") == [ids[0]])
+    ok("prune-empty 备份存在", bool(data.get("prune_empty", {}).get("backup")))
+
+    code, out, _err = run(home, ids[0], ids[1], "--yes", "--json")
+    data = json_of(out) or {}
+    equal("自动收尾 purge exit=0", code, 0)
+    ok("自动收尾删掉空项目目录", not (home / "sessions" / "--D-messy--").exists())
+    ws2 = ws_data(home)["tables"]["workspaces"]
+    ok("自动收尾不删空分组", "w0" in ws2 and ws2["w0"]["sessionIds"] == [], str(ws2.keys()))
+
+
+def case_readonly(home: Path, _ids: list[str]) -> None:
+    """日志文件是只读属性/权限时，删除仍应成功（Windows 只读位 / POSIX 444）。"""
+    ids = sids()
+    shutil.rmtree(home, ignore_errors=True)
+    proj = home / "sessions" / "--D-ro--" / ids[0]
+    proj.mkdir(parents=True)
+    log = proj / LOG_NAME
+    log.write_bytes(b"R" * 512)
+    os.chmod(log, 0o444)
+    cache = home / "storages" / "session_projcache" / "sessions"
+    cache.mkdir(parents=True)
+    (cache / (ids[0] + ".json")).write_text(json.dumps({"version": 7, "record": {
+        "identity": {"cwd": "D:\\ro"},
+        "rows": {"title": {"ver": 1, "seq": 1, "val": "只读文件会话"}},
+    }}), encoding="utf-8")
+    (home / "storages" / "workspace.json").write_text(json.dumps({
+        "unit": {"name": "workspace", "version": 2},
+        "global": {"archivedSessionIds": [], "pinnedSessionIds": []},
+        "tables": {"workspaces": {"w-ro": {"path": "D:\\ro", "sessionIds": [ids[0]]}}},
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    code, _out, _err = run(home, ids[0], "--yes", "--json")
+    equal("只读文件会话 exit=0", code, 0)
+    ok("只读文件会话目录已删", not proj.exists())
+    ok("只读文件会话缓存已删",
+       not (cache / (ids[0] + ".json")).exists())
+
+
 def main(argv=None) -> int:
     try:
         if not sys.stdout.isatty():
@@ -300,7 +409,7 @@ def main(argv=None) -> int:
     print("夹具: %s（%d 个会话，2 个 workspace，1 个归档）" % (home, len(ids)))
 
     for fn in (case_check, case_dry_run, case_guard, case_purge, case_partial, case_archived,
-               case_list, case_legacy, case_prune):
+               case_list, case_audit_prune, case_readonly, case_legacy, case_prune):
         try:
             if fn is case_prune:
                 pass                             # 自己造备份文件，不依赖夹具

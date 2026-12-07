@@ -8,12 +8,14 @@
  * path: move the pack, re-clone it, or install it as a different link target
  * and both halves below still resolve.
  *
- * One row mounts two Host plugins:
+ * One row mounts three Host plugins:
  *   1. the first-party filesystem skill provider on this pack's `skills/` root
  *      (so frontmatter parsing, invocation defaults, watching and `resourceBase`
  *      behave exactly like the bundled provider);
  *   2. the vendored restart endpoint (`host/desktop-restart.js`) that owns
- *      `/desktop-restart/*` — the client half in `client.js` posts to it.
+ *      `/desktop-restart/*` — the client half in `client.js` posts to it;
+ *   3. the session-delete endpoint (`host/session-purge-route.js`) that owns
+ *      `POST /session-purge/delete` and runs the pack's own purge chain.
  *
  * Nesting them with `ctx.plugin` keeps the patch file at one row: the bundle
  * still has a single identity, one place to read the composition, and no second
@@ -25,6 +27,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as skillFilesystem from '@deepseek-ai/dsh-skill-filesystem'
 import * as desktopRestart from './host/desktop-restart.js'
+import * as sessionPurgeRoute from './host/session-purge-route.js'
 
 /** Plugin name reported by the loader for this bundle row. */
 export const name = 'dsh-session-purge-pack'
@@ -49,4 +52,6 @@ export function apply(ctx) {
   })
   // ② Host 重启路由：/desktop-restart/{status,restart,diagnose}。
   ctx.plugin({ ...desktopRestart })
+  // ③ Host 会话删除路由：POST /session-purge/delete。
+  ctx.plugin({ ...sessionPurgeRoute })
 }

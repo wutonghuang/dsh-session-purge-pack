@@ -11,6 +11,13 @@
 列出幽灵缓存（有缓存没日志，可回收空间）、幽灵登记（有登记没日志）、
 缺缓存（有日志没缓存）与未登记会话（正常：子代理/旧工作区），不写任何文件。
 
+只读体检（--audit）：在 --check 之上把「可清理但不会被 --check 判成漂移」的东西
+也列出来——空壳会话（日志 < 4 KB）、未登记会话（不在任何 workspace，侧栏看不到）、
+空项目目录、空工作区分组、悬挂的 global.workspaceIds，并给出可回收空间与建议命令。
+
+收尾清理（--prune-empty）：删会话之后自动（或单独执行）清掉空项目目录、空的非默认
+工作区分组与悬挂 workspaceIds。默认删除后即收尾，用 --keep-empty 关闭。
+
 为什么快（也是本脚本唯一的设计取舍）：
   * 不遍历 DSH_HOME。定位一个会话只需 O(项目数) 次 stat；缓存目录只 scandir 一次。
   * 不读会话日志正文。日志是 zstd 压缩的几 MB 大文件，读它才是所有朴素实现里最慢的一步。
@@ -27,6 +34,7 @@ import argparse
 import json
 import os
 import shutil
+import stat
 import sys
 import time
 from dataclasses import dataclass, field
@@ -35,7 +43,8 @@ from pathlib import Path
 
 LOG_NAME = "session.v4.jsonl.zstd"
 PREFIX = "session-"
-VERSION = "2.2.0"
+SHELL_BYTES = 4096          # 日志小于 4 KB 视为空壳（只有建会话的头几行，没有实质对话）
+VERSION = "2.4.0"
 
 
 # --------------------------------------------------------------------------- 布局
@@ -299,6 +308,120 @@ def membership(data, sid: str) -> list[dict]:
     return out
 
 
+def workspace_view(data) -> dict:
+    """只读视图：空工作区分组、悬挂 workspaceIds、默认工作区是否还在。"""
+    tables = ((data or {}).get("tables") or {}).get("workspaces") or {}
+    g = (data or {}).get("global") or {}
+    default_id = g.get("defaultWorkspaceId") or ""
+    empty = [
+        {"id": wid, "title": ws.get("title") or "", "path": ws.get("path") or ""}
+        for wid, ws in tables.items()
+        if not (ws.get("sessionIds") or []) and wid != default_id
+    ]
+    dangling = [wid for wid in (g.get("workspaceIds") or []) if wid not in tables]
+    return {
+        "default": default_id,
+        "default_present": (default_id in tables) if default_id else False,
+        "empty": empty,
+        "dangling": dangling,
+    }
+
+
+def empty_project_dirs(home: Path) -> list[Path]:
+    """sessions/ 下已经没有任何条目的项目目录（删会话后留下的空壳）。"""
+    out: list[Path] = []
+    for proj in iter_projects(home):
+        try:
+            with os.scandir(proj) as it:
+                has_any = any(True for _ in it)
+        except OSError:
+            continue
+        if not has_any:
+            out.append(proj)
+    return out
+
+
+def prune_empty(home: Path, *, dry_run: bool, backup: bool, workspaces: bool = True) -> dict:
+    """收尾：空项目目录（始终）+ 可选空工作区分组 / 悬挂 workspaceIds。
+
+    只处理没有任何条目的项目目录与 sessionIds 为空的非默认工作区；有会话的分组、
+    默认工作区一律不动。dry_run=True 时只统计不落盘。
+    删会话后的自动收尾只清空目录（workspaces=False），分组由 --prune-empty 显式清理，
+    避免删一个会话就悄悄抹掉用户的分组。
+    """
+    dirs = empty_project_dirs(home)
+    removed_dirs: list[str] = []
+    if not dry_run:
+        for d in dirs:
+            err = _with_retry(lambda path=d: os.rmdir(path))
+            if err is None:
+                removed_dirs.append(str(d))
+    data = load_workspace(home)
+    result = {
+        "dry_run": dry_run,
+        "project_dirs": [str(d) for d in dirs],
+        "removed_project_dirs": removed_dirs,
+        "empty_workspaces": [],
+        "removed_empty_workspaces": [],
+        "dangling_workspace_ids": [],
+        "fixed_workspace_ids": 0,
+        "backup": None,
+    }
+    if data is None:
+        return result
+    view = workspace_view(data)
+    result["empty_workspaces"] = view["empty"]
+    result["dangling_workspace_ids"] = view["dangling"]
+    if not workspaces:
+        return result
+    if dry_run or not (view["empty"] or view["dangling"]):
+        return result
+    tables = data.setdefault("tables", {}).setdefault("workspaces", {})
+    for item in view["empty"]:
+        tables.pop(item["id"], None)
+        result["removed_empty_workspaces"].append(item["id"])
+    keep = set(tables)
+    g = data.setdefault("global", {})
+    before = len(g.get("workspaceIds") or [])
+    g["workspaceIds"] = [wid for wid in (g.get("workspaceIds") or []) if wid in keep]
+    result["fixed_workspace_ids"] = before - len(g["workspaceIds"])
+    if not (result["removed_empty_workspaces"] or result["fixed_workspace_ids"]):
+        return result
+    path = workspace_file(home)
+    if backup:
+        bdir = backup_root(home)
+        bdir.mkdir(parents=True, exist_ok=True)
+        bp = bdir / (datetime.now().strftime("%Y%m%d-%H%M%S") + "-workspace.json")
+        shutil.copy2(path, bp)
+        result["backup"] = str(bp)
+    tmp = path.with_name(path.name + ".tmp-%d" % os.getpid())
+    with tmp.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    os.replace(tmp, path)
+    return result
+
+
+def print_prune_empty(res: dict, as_json: bool) -> None:
+    if as_json:
+        emit(json.dumps({"prune_empty": res}, ensure_ascii=False, indent=2))
+        return
+    n_dirs = len(res["project_dirs"])
+    n_ws = len(res["empty_workspaces"])
+    n_dang = len(res["dangling_workspace_ids"])
+    if res["dry_run"]:
+        emit("[prune-empty] 空项目目录 %d 个、空工作区分组 %d 个、悬挂 workspaceIds %d 个；加 --yes 执行" % (
+            n_dirs, n_ws, n_dang))
+        for item in res["empty_workspaces"]:
+            emit("  空分组: %s  %s" % (item["id"], item["title"]))
+        return
+    if not (res["removed_project_dirs"] or res["removed_empty_workspaces"] or res["fixed_workspace_ids"]):
+        emit("[prune-empty] 没有需要清理的空目录/空分组")
+        return
+    emit("[prune-empty] 删除空项目目录 %d 个、空工作区分组 %d 个、同步修正 workspaceIds %d 条；备份 %s" % (
+        len(res["removed_project_dirs"]), len(res["removed_empty_workspaces"]),
+        res["fixed_workspace_ids"], res["backup"] or "无"))
+
+
 def unregister(home: Path, sids: set[str], *, backup: bool, dry_run: bool):
     """从 workspace.json 移除会话记账。
 
@@ -412,6 +535,10 @@ def print_list(home: Path, rows: list[dict], details: bool, limit: int, as_json:
             flags.append("archived")
         if row.get("pinned"):
             flags.append("pinned")
+        if row["log_bytes"] < SHELL_BYTES:
+            flags.append("empty")
+        if not (row.get("workspaces") or []):
+            flags.append("orphan")
         project = row["project"] + (("  [" + ",".join(flags) + "]") if flags else "")
         emit("%-42s %9s %9s %3d  %-16s  %s" % (
             row["sid"], fmt_size(row["log_bytes"]), fmt_size(row["cache_bytes"]),
@@ -463,6 +590,18 @@ def audit(home: Path) -> dict:
     ]
     missing_cache = [{"sid": sid, "path": row["path"]} for sid, row in logs.items() if sid not in caches]
     unregistered = sorted(sid for sid in logs if sid not in registered)
+    shells = [
+        {"sid": sid, "log_bytes": row["log_bytes"], "cache_bytes": row["cache_bytes"],
+         "project": row["project"], "path": row["path"]}
+        for sid, row in sorted(logs.items()) if row["log_bytes"] < SHELL_BYTES
+    ]
+    orphans = [
+        {"sid": sid, "log_bytes": logs[sid]["log_bytes"], "cache_bytes": logs[sid]["cache_bytes"],
+         "project": logs[sid]["project"], "path": logs[sid]["path"]}
+        for sid in unregistered
+    ]
+    view = workspace_view(data)
+    empty_dirs = [str(p) for p in empty_project_dirs(home)]
 
     return {
         "home": str(home),
@@ -476,6 +615,10 @@ def audit(home: Path) -> dict:
         "ghost_registrations": ghost_regs,
         "missing_cache": missing_cache,
         "unregistered": unregistered,
+        "shells": shells,
+        "orphans": orphans,
+        "empty_project_dirs": empty_dirs,
+        "workspaces": view,
         "reclaim_bytes": sum(c["bytes"] for c in ghost_caches),
         "workspace_error": ws_error,
     }
@@ -548,12 +691,109 @@ def print_check(home: Path, result: dict, details: bool, as_json: bool) -> None:
         emit("  0 个")
     emit("")
 
+    shells = result["shells"]
+    orphans = result["orphans"]
+    empty_dirs = result["empty_project_dirs"]
+    view = result["workspaces"]
+    if shells or orphans or empty_dirs or view["empty"] or view["dangling"]:
+        emit("=== 可回收（--audit 看明细）===")
+        if shells:
+            emit("  空壳会话 %d 个" % len(shells))
+        if orphans:
+            emit("  未登记会话 %d 个（侧栏不可见）" % len(orphans))
+        if empty_dirs:
+            emit("  空项目目录 %d 个" % len(empty_dirs))
+        if view["empty"]:
+            emit("  空工作区分组 %d 个" % len(view["empty"]))
+        if view["dangling"]:
+            emit("  悬挂 workspaceIds %d 条" % len(view["dangling"]))
+        emit("  收尾: --prune-empty --yes（清空目录/空分组），或把这些 id 传给本脚本删除")
+        emit("")
+
     drift = len(ghosts) + len(regs)
     if drift:
         emit("结论: 存在漂移 —— 幽灵缓存 %d 个（可回收 %s）/ 幽灵登记 %d 个" % (
             len(ghosts), fmt_size(result["reclaim_bytes"]), len(regs)))
     else:
         emit("结论: 三处一致，无漂移")
+
+
+# --------------------------------------------------------------------------- 体检
+
+def print_audit(home: Path, result: dict, details: bool, as_json: bool) -> None:
+    """只读体检：把 --check 不判漂移、但实际可以清掉的东西一次列全。"""
+    if as_json:
+        emit(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+    counts = result["counts"]
+    limit = 0 if details else 20
+    emit("DSH_HOME: %s" % home)
+    emit("日志目录 %d / 缓存 %d（另有 .bak %d）/ 会话登记 %d" % (
+        counts["log_dirs"], counts["caches"], counts["cache_bak"], counts["registered"]))
+    if result["workspace_error"]:
+        emit("警告: " + result["workspace_error"])
+    emit("")
+
+    total = 0
+    shells = result["shells"]
+    emit("=== 空壳会话（日志 < %s，没有实质对话）===" % fmt_size(SHELL_BYTES))
+    if shells:
+        for item in _take(shells, limit):
+            emit("  %-44s %9s  %s" % (item["sid"], fmt_size(item["log_bytes"]), item["project"]))
+        if limit and len(shells) > limit:
+            emit("  ... 还有 %d 个，用 --details 列全" % (len(shells) - limit))
+        total += sum(s["log_bytes"] + s["cache_bytes"] for s in shells)
+        emit("  小计 %d 个；清理: 传入这些 id 加 --yes" % len(shells))
+    else:
+        emit("  小计 0 个")
+    emit("")
+
+    orphans = result["orphans"]
+    emit("=== 未登记会话（不在任何 workspace，侧栏看不到）===")
+    if orphans:
+        for item in _take(orphans, limit):
+            emit("  %-44s %9s  %s" % (item["sid"], fmt_size(item["log_bytes"]), item["project"]))
+        if limit and len(orphans) > limit:
+            emit("  ... 还有 %d 个，用 --details 列全" % (len(orphans) - limit))
+        total += sum(s["log_bytes"] + s["cache_bytes"] for s in orphans)
+        emit("  小计 %d 个；清理: 传入这些 id 加 --yes（或 --orphans --list 查看）" % len(orphans))
+    else:
+        emit("  小计 0 个")
+    emit("")
+
+    dirs = result["empty_project_dirs"]
+    emit("=== 空项目目录（sessions/ 下 0 条目）===")
+    if dirs:
+        for path in _take(dirs, limit):
+            emit("  " + path)
+        emit("  小计 %d 个；清理: --prune-empty --yes" % len(dirs))
+    else:
+        emit("  小计 0 个")
+    emit("")
+
+    view = result["workspaces"]
+    emit("=== 空工作区分组 / 悬挂登记 ===")
+    if view["empty"]:
+        for item in _take(view["empty"], limit):
+            emit("  空分组  %s  %s" % (item["id"], item["title"]))
+    if view["dangling"]:
+        for wid in _take(view["dangling"], limit):
+            emit("  悬挂 id %s（global.workspaceIds 有、tables 没有）" % wid)
+    if view["empty"] or view["dangling"]:
+        emit("  小计 空分组 %d 个 / 悬挂 %d 条；清理: --prune-empty --yes" % (
+            len(view["empty"]), len(view["dangling"])))
+    else:
+        emit("  小计 0 个")
+    emit("")
+
+    drift = result["ghost_caches"] + result["ghost_registrations"]
+    emit("=== 另外（会被 --check 判为漂移）===")
+    emit("  幽灵缓存 %d 个 / 幽灵登记 %d 个" % (
+        len(result["ghost_caches"]), len(result["ghost_registrations"])))
+    emit("")
+    emit("可回收（空壳 + 未登记会话）: %s" % (fmt_size(total) if total else "无"))
+    if total or dirs or view["empty"] or view["dangling"]:
+        emit("建议: 先把上面 id 传给本脚本 --yes 删除，再 --prune-empty --yes 收尾")
 
 
 # --------------------------------------------------------------------------- 删除
@@ -628,10 +868,26 @@ def _with_retry(action, delays=(0.2, 0.5)):
     return last
 
 
+def _rmtree(path: Path) -> None:
+    """删除目录；遇到只读文件先补写/执行位再重试，兼容 Windows 只读属性与 POSIX 权限位。"""
+    def force_remove(func, target, _exc):
+        try:
+            mode = os.stat(target).st_mode
+            os.chmod(target, mode | stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+        except OSError:
+            pass
+        func(target)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=force_remove)
+    else:
+        shutil.rmtree(path, onerror=force_remove)
+
+
 def remove_plan(plan: Plan) -> list[str]:
     errors: list[str] = []
     for d in plan.dirs:
-        err = _with_retry(lambda path=d: shutil.rmtree(path))
+        err = _with_retry(lambda path=d: _rmtree(path))
         if err is not None:
             errors.append("删除日志目录失败 %s: %s" % (d, err))
     for c in plan.caches:
@@ -753,7 +1009,13 @@ def build_args(argv):
     ap.add_argument("--list", action="store_true", help="列出会话（只 stat，不解析日志）")
     ap.add_argument("--check", action="store_true",
                     help="只读对账：日志目录 / 投影缓存 / workspace 登记三处漂移，不写任何文件")
-    ap.add_argument("--details", action="store_true", help="列表/对账附带明细（标题、cwd、全部 id）")
+    ap.add_argument("--audit", action="store_true",
+                    help="只读体检：空壳会话 / 未登记会话 / 空项目目录 / 空工作区 / 悬挂登记，附可回收空间")
+    ap.add_argument("--orphans", action="store_true", help="与 --list 组合：只列不在任何 workspace 的会话")
+    ap.add_argument("--prune-empty", action="store_true",
+                    help="清理空项目目录、空的非默认工作区分组与悬挂 workspaceIds（默认 dry-run）")
+    ap.add_argument("--keep-empty", action="store_true", help="删完不自动收尾清理空目录/空分组")
+    ap.add_argument("--details", action="store_true", help="列表/对账/体检附带明细（标题、cwd、全部 id）")
     ap.add_argument("--json", action="store_true", help="列表/对账/删除结果输出 JSON")
     ap.add_argument("--yes", "-y", action="store_true", help="真正执行删除（不加则 dry-run）")
     ap.add_argument("--purge-archived", action="store_true", help="删除 workspace.json 中所有已归档会话")
@@ -788,6 +1050,11 @@ def main(argv=None) -> int:
         emit("DSH_HOME 不存在: %s" % home)
         return 4
 
+    if args.audit:
+        result = audit(home)
+        print_audit(home, result, args.details, args.json)
+        return 0
+
     if args.check:
         result = audit(home)
         print_check(home, result, args.details, args.json)
@@ -795,17 +1062,31 @@ def main(argv=None) -> int:
             return 4
         return 2 if (result["ghost_caches"] or result["ghost_registrations"]) else 0
 
+    if args.details and not (args.list or args.check or args.audit):
+        args.list = True                      # --details 单独使用时等同 --list --details
+
     if args.list:
         rows = list(iter_sessions(home))
         annotate_registration(home, rows)
+        if args.orphans:
+            rows = [r for r in rows if not (r.get("workspaces") or [])]
         rows.sort(key=lambda r: r["mtime"], reverse=True)
         if args.details:
             for row in rows:
                 if row["cache"]:
                     row.update(read_cache_meta(Path(row["cache"])))
-        print_list(home, rows, args.details, args.limit, args.json)
+        if args.orphans and not rows and not args.json:
+            emit("没有未登记的会话（全部会话都登记在某个 workspace 里）")
+        else:
+            print_list(home, rows, args.details, args.limit, args.json)
         if args.timing and not args.json:
             emit("elapsed %.1f ms" % ((time.perf_counter() - t_all) * 1000))
+        return 0
+
+    # 只收尾（没给 id 也没 --purge-archived）：清空项目目录 / 空分组 / 悬挂登记
+    if args.prune_empty and not args.ids and not args.purge_archived:
+        res = prune_empty(home, dry_run=not args.yes, backup=not args.no_backup)
+        print_prune_empty(res, args.json)
         return 0
 
     # 只清备份（没给 id 也没 --purge-archived）
@@ -865,6 +1146,13 @@ def main(argv=None) -> int:
         for plan in plans:
             print_plan(plan, home)
         emit("")
+        if not args.keep_empty:
+            preview = prune_empty(home, dry_run=True, backup=False)
+            if preview["project_dirs"]:
+                emit("收尾（--yes 时自动执行; --keep-empty 关闭）: 空项目目录 %d 个" % len(preview["project_dirs"]))
+            if preview["empty_workspaces"] or preview["dangling_workspace_ids"]:
+                emit("另有空工作区分组 %d 个 / 悬挂登记 %d 条，需要时加 --prune-empty --yes 清理" % (
+                    len(preview["empty_workspaces"]), len(preview["dangling_workspace_ids"])))
         emit("[dry-run] 以上为将删除的内容；加 --yes 执行（不可撤销，workspace.json 会先备份）。")
         if args.prune_backups is not None:
             print_prune(prune_backups(home, args.prune_backups, dry_run=True), False)
@@ -895,6 +1183,10 @@ def main(argv=None) -> int:
     if args.prune_backups is not None:
         prune_res = prune_backups(home, args.prune_backups, dry_run=False)
 
+    prune_empty_res = None
+    if not args.keep_empty:
+        prune_empty_res = prune_empty(home, dry_run=False, backup=not args.no_backup, workspaces=False)
+
     timing = {
         "locate_ms": round(t_locate * 1000, 1),
         "workspace_ms": round(t_ws * 1000, 1),
@@ -917,6 +1209,7 @@ def main(argv=None) -> int:
             "errors": errors,
             "verify_attempts": attempts,
             "backups": prune_res,
+            "prune_empty": prune_empty_res,
             "timing": timing,
         }, ensure_ascii=False, indent=2))
         return 4 if (errors or problems) else 0
@@ -932,6 +1225,14 @@ def main(argv=None) -> int:
     else:
         emit("workspace.json: 无会话记账需要清理")
     emit("释放: 日志 %s + 缓存 %s" % (fmt_size(total_log), fmt_size(total_cache)))
+    if prune_empty_res and (prune_empty_res["removed_project_dirs"]
+                            or prune_empty_res["removed_empty_workspaces"]
+                            or prune_empty_res["fixed_workspace_ids"]):
+        emit("收尾: 空项目目录 %d 个、空工作区分组 %d 个、悬挂登记 %d 条；workspace.json 备份 %s" % (
+            len(prune_empty_res["removed_project_dirs"]),
+            len(prune_empty_res["removed_empty_workspaces"]),
+            prune_empty_res["fixed_workspace_ids"],
+            prune_empty_res["backup"] or "无"))
     if attempts > 1:
         emit("校验: 跨过删除挂起窗口，退避重试 %d 次后确认%s" % (
             attempts - 1, "（仍有残留）" if problems else ""))
