@@ -44,6 +44,7 @@ window.__ModuleLoader__.load({
       cancel: '取消',
       deleting: '删除中…',
       deleted: '已删除会话（侧栏残留条目请用「重启应用」清理）',
+      restartToClear: '重启应用清理侧栏',
       deleteFailed: '删除失败',
       deleteUnavailable: 'Host 未提供删除接口（重启应用后可挂载）',
       unsupported: '当前系统不支持一键重启，请手动重启应用',
@@ -69,6 +70,7 @@ window.__ModuleLoader__.load({
       cancel: 'Cancel',
       deleting: 'Deleting…',
       deleted: 'Session deleted (use Restart app to drop the stale sidebar row)',
+      restartToClear: 'Restart app to clear sidebar',
       deleteFailed: 'Delete failed',
       deleteUnavailable: 'The Host has no delete endpoint (restart the app to mount it)',
       unsupported: 'One-click restart is not supported on this system — restart the app manually',
@@ -278,8 +280,18 @@ window.__ModuleLoader__.load({
         const size = freed
           ? '（日志 ' + formatBytes(freed.log_bytes) + ' + 缓存 ' + formatBytes(freed.cache_bytes) + '）'
           : ''
-        ctx.contextMenus.notify(t('deleted') + size, true)
-        window.setTimeout(() => { window.location.reload() }, 1200)
+        // Host 会收到 api-session/removed 并让侧栏即时移除；若仍残留，提示里的
+        // 「重启应用」是兜底入口（刷新页面不会让 Host 重读会话清单）。
+        ctx.contextMenus.notify(t('deleted') + size, true, {
+          label: t('restartToClear'),
+          failureLabel: t('deleteFailed'),
+          run: async () => {
+            const answer = await requestRestart()
+            if (answer === undefined || answer.body?.ok !== true) {
+              ctx.contextMenus.notify(t('deleteFailed') + ': ' + t('unsupported'), false)
+            }
+          },
+        })
       }
 
       return h('div', {

@@ -35,13 +35,13 @@ DSH 只有「归档」没有「删除」。本插件补上删除：一次清掉*
 | 删除 / 对账 / 体检 | ✅ | ✅ | ✅ |
 | 一键重启 | ✅ | 提示手动重启 | 提示手动重启 |
 
-CLI 需要 Python 3.8+：启动器依次尝试 `--python`、`PURGE_PYTHON`、PATH（python3/python）、DSH 自带解释器；都找不到时按当前系统打印安装建议。**没有 system Python 也能用**。
+删除与 `--prune-empty` 不依赖 Python：启动器优先用 `--python` / `PURGE_PYTHON` / PATH / DSH 自带解释器，**全都没有时自动改用内置 Node 删除器**（同一套三处删除 + 备份 + 复核）。只有只读命令 `--list` / `--check` / `--audit` 仍需要 Python 3.8+。
 
 ## 注意
 
 - 默认 dry run；加 `--yes` 后**不可撤销**——日志与缓存永久删除。
 - 只备份 `workspace.json`（分组/归档/置顶登记，KB 级）：界面删除自动保留最新 10 份，CLI 可用 `--prune-backups N` 调整。
-- 删完侧栏仍有旧条目：用**重启应用**；刷新界面不会让 Host 重读清单。
+- 删除成功后 Host 会广播 `api-session/removed`，侧栏条目即时消失；只有广播没生效（例如旧 Host 尚未重启）时才需要**重启应用**，提示气泡里有「重启应用清理侧栏」按钮。刷新界面不会让 Host 重读清单。
 - 应用可能按自身元数据重建投影缓存；「删掉又冒出来」跑 `--check` 看幽灵缓存，再清一次。
 - Windows 删除后目录会短暂 delete-pending；脚本按 `--settle`（默认 2.5 s）退避复核，别在 1~2 秒内手工 `Test-Path`。
 - `~/.dsh` 在工作区外：只读操作可直接跑；真删需 `danger-full-access`，或退出应用在普通终端执行。

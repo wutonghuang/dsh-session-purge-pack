@@ -140,7 +140,7 @@ function jsonOf(text) {
 }
 
 /** Handle one request; returns a promise that settles after the response is written. */
-export async function handleRequest(request, response) {
+export async function handleRequest(request, response, ctx) {
   let pathname = DELETE_PATH
   try {
     pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname
@@ -207,6 +207,15 @@ export async function handleRequest(request, response) {
     })
     return
   }
+  // The Host keeps live Sessions in memory; the file deletion alone does not remove the
+  // sidebar row. The controller that owns api-session/removed listens for it on the same
+  // event bus, and the layer that forwards events repeats it to every client, so an
+  // explicit emit lets the row disappear without a restart. Harmless when nothing listens.
+  try {
+    ctx?.emit?.('api-session/removed', sessionId)
+  } catch {
+    // Best effort: the restart path still clears the row.
+  }
   reply(response, 200, {
     ok: true,
     freed: parsed.freed ?? null,
@@ -222,7 +231,7 @@ export function apply(ctx) {
       kind: 'prefix',
       path: PREFIX,
       handler: (request, response) => {
-        const pending = handleRequest(request, response)
+        const pending = handleRequest(request, response, ctx)
         if (pending !== undefined) {
           pending.catch((error) => {
             reply(response, 500, {

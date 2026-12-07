@@ -19,7 +19,8 @@ host/
 skills/dsh-session-purge/
   SKILL.md                操作手册（技能目录只扫一层）
   scripts/purge_session.py 核心：定位/备份/删除/复核/对账/体检/收尾
-  scripts/purge.js         启动器：按平台找 Python 3.8+
+  scripts/purge.js         启动器：按平台找 Python 3.8+，找不到时回退 Node 删除器
+  scripts/purge_node.mjs   无 Python 时的删除/收尾实现（只读命令仍需 Python）
 tools/
   check-patch.mjs        patch 门禁（相对 name、文件存在）
   selftest_purge.py      删除器自检（合成夹具）
@@ -32,8 +33,11 @@ tools/
 
 - `cordis.patch.yml` 只写相对挂载；所有路径从 `import.meta.url` 推导，换目录/换机器不失效。
 - 客户端只依赖 `react`；插件 id `@local/dsh-session-purge-pack`，`dsh.client.inject` 声明 sidebar / workspace / context-menu。
-- 删除只有一条链：界面路由与 CLI 都走 `purge.js` → `purge_session.py`，别为界面另写删除代码。
+- 删除只有一条链：界面路由与 CLI 都走 `purge.js` →（Python 优先，无 Python 回退 `purge_node.mjs`），别为界面另写删除代码。
+- Python 与 Node 两个删除器必须保持行为一致：三处删除、workspace.json 备份、复核与空目录收尾；改一处要同步另一处并跑两套自检。
 - 界面删除自动保留最新 10 份 `workspace.json` 快照（路由里的 `KEEP_BACKUPS`）。
+- 删除成功后路由 `ctx.emit('api-session/removed', sessionId)`：Host 的会话控制器/转发层靠它把行从侧栏移除，否则要重启应用才清。
+- 所有子进程必须带 `windowsHide: true`：Host 是 GUI 进程，spawn 控制台程序（node/python）时否则会弹一个终端窗口。
 - 文档分工：README 面向使用者，SKILL 面向执行者，本文件面向维护者。
 
 ## 自检
@@ -43,6 +47,7 @@ node tools/check-patch.mjs
 python -B tools/selftest_purge.py        # 91 项
 node tools/selftest_launcher.mjs         # 8 项
 node tools/selftest_host_route.mjs       # 11 项（真实 spawn + 合成 DSH_HOME）
+node tools/selftest_node_fallback.mjs    # 14 项（空 PATH、无 Python 的删除/收尾）
 ```
 
 删除路由自检会临时设置 `DSH_HOME` 到系统临时目录，验证后恢复；不碰真实 `~/.dsh`。

@@ -42,8 +42,10 @@ buildFixture()
 const mod = await import('../host/session-purge-route.js')
 
 let captured
+const emitted = []
 const ctx = {
   effect: (fn) => fn(),
+  emit: (name, id) => { emitted.push([name, id]) },
   webServer: { register: (reg) => { captured = reg; return () => {} } },
 }
 mod.apply(ctx)
@@ -100,6 +102,8 @@ ok('删除返回 200', success.status === 200 && data.ok === true, success.text)
 ok('返回 freed.log_bytes=2048', data.freed?.log_bytes === 2048, JSON.stringify(data.freed))
 ok('日志目录已删', before && !existsSync(SESSION_DIR))
 ok('投影缓存已删', !existsSync(CACHE))
+ok('通知客户端移除会话（api-session/removed）',
+  emitted.some(([name, id]) => name === 'api-session/removed' && id === SID), JSON.stringify(emitted))
 ok('workspace 登记已清', (() => {
   const ws = JSON.parse(readFileSync(join(HOME, 'storages', 'workspace.json'), 'utf8'))
   return ws.tables.workspaces['w-route'].sessionIds.length === 0

@@ -93,7 +93,7 @@ export function installHints() {
   ]
 }
 
-export function main(argv) {
+export async function main(argv) {
   let explicit
   const forward = []
   for (let i = 0; i < argv.length; i += 1) {
@@ -111,7 +111,10 @@ export function main(argv) {
   for (const candidate of candidates(explicit)) {
     tried.push(candidate.label + ' → ' + candidate.exe)
     if (!works(candidate.exe, candidate.prefix)) continue
-    const result = spawnSync(candidate.exe, [...candidate.prefix, '-B', SCRIPT, ...forward], { stdio: 'inherit' })
+    const result = spawnSync(candidate.exe, [...candidate.prefix, '-B', SCRIPT, ...forward], {
+      stdio: 'inherit',
+      windowsHide: true,          // Windows: 不要在 GUI 进程里弹一个控制台窗口
+    })
     if (result.error) {
       console.error('启动失败：' + result.error.message)
       return 4
@@ -122,6 +125,14 @@ export function main(argv) {
   const bundledHint = IS_WIN
     ? '<DSH_HOME>/dsh-runtimes/<runtime>/dependencies/python/python.exe'
     : '<DSH_HOME>/dsh-runtimes/<runtime>/dependencies/python/bin/python3'
+  const pythonOnly = forward.some((a) => ['--list', '--check', '--audit', '--orphans', '--details'].includes(a))
+  if (!pythonOnly) {
+    console.error('没有可用的 Python 3.8+（当前系统：' + PLATFORM + '），改用内置 Node 删除器（删除/收尾可用；--list/--check/--audit 仍需 Python）。')
+    const fallback = await import('./purge_node.mjs')
+    return await fallback.run(forward)
+  }
+
+  console.error('该命令（--list / --check / --audit）需要 Python 3.8+；无 Python 时只有删除与 --prune-empty 可用。')
   console.error('没有可用的 Python 3.8+（当前系统：' + PLATFORM + '）。已尝试：')
   for (const line of tried) console.error('  - ' + line)
   console.error('')
@@ -135,4 +146,4 @@ export function main(argv) {
 const invokedDirectly = process.argv[1] !== undefined
   && import.meta.url === pathToFileURL(process.argv[1]).href
 
-if (invokedDirectly) process.exit(main(process.argv.slice(2)))
+if (invokedDirectly) process.exit(await main(process.argv.slice(2)))
